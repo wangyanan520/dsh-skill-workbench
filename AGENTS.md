@@ -48,6 +48,9 @@ node test/page-regression-test.mjs            # 只跑页面回归（渲染/路�
 node test/write-path-test.mjs                 # 只跑真实路由写路径（保存/审核），需先 npm i
 node test/render-page-test.mjs                # 需要运行中的宿主（真实 HTTP API）
 node test/run-live.mjs                        # 真实 DSH 联调，需要运行中的宿主
+# 发版一条龙（详见 docs/PUBLISH.md；CHANGELOG 先写好、先 --dry-run 预演）：
+NPM_TOKEN=<bypass-2FA 令牌> node scripts/release.mjs <x.y.z> --dry-run   # 只读预演，不改任何东西
+NPM_TOKEN=<令牌> node scripts/release.mjs <x.y.z>                        # 真正发布（含等 registry 生效、索引、tag）
 ```
 
 提交门禁（`npm i` 后由 husky 自动装到 `.husky/_`，`core.hooksPath` 已指向那里）：
@@ -143,7 +146,7 @@ node test/run-live.mjs                        # 真实 DSH 联调，需要运行
 - `docs/DESIGN.md`：完整设计、菜单装饰机制、数据模型。
 - `docs/API-CONTRACT.md`：客户端与宿主 HTTP 契约（含 `/hide` 隐藏名单语义、SkillView 的 `hidden` 字段）。
 - `docs/VERIFY.md`：验证步骤与发布前检查。
-- `docs/PUBLISH.md`：npm 发布唯一真源——发版前核对清单（`npm pack --dry-run` 的文件白名单）、版本/CHANGELOG 同步、先 publish 再生成索引、2FA 与 registry 凭据处理。
+- `docs/PUBLISH.md`：npm 发布唯一真源——发版前核对清单（`npm pack --dry-run` 的文件白名单）、版本/CHANGELOG 同步、先 publish 再生成索引、2FA 与 registry 凭据处理。发版自动化脚本见 `scripts/release.mjs`（机械步骤全自动，CHANGELOG 人写 + 发布前 dry-run 两道关留给人；令牌只从 `NPM_TOKEN` 读、不落盘）。
 - `docs/UI-REVIEW-2026-11.md`：本轮对抗式 UI/UX 审查结论、修复映射与证据。
 - `docs/UI-REVIEW-2026-11-ROUND2.md`：第二轮对抗式审查（normalize 丢 `layers`/`install`、popstate 绕脏检查、宿主卸载事务等）；P1/P2 与主要 P3 已于当日修复，残余项见文末。
 - `docs/03-known-issues.md`：已知问题、环境性失败与设计取舍。

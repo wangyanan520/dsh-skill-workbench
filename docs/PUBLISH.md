@@ -124,7 +124,22 @@ curl -fsSL https://raw.githubusercontent.com/wangyanan520/dsh-skill-workbench/ma
 4. 重新生成并提交索引
 5. push、打 tag、写 release
 
-发布这一步只有你有凭据，所以下面是可以直接照抄的一条龙（`<ver>` 换成版本号，例如 `0.3.4`）：
+### 自动化脚本（推荐）
+
+`scripts/release.mjs` 把下面这条龙的机械步骤全包了。先读它的文件头了解分工：**人写 CHANGELOG、发布前 `--dry-run` 预演；脚本负责其余全部**。
+
+```bash
+# 第 1 步：CHANGELOG 写好本版本条目并提交；工作区须干净、在 main 分支。
+# 第 2 步：预演（只读，不改任何东西）。令牌用带 bypass 2FA 的 granular token。
+NPM_TOKEN=<令牌> node scripts/release.mjs <ver> --dry-run
+# 第 3 步：预演全过后真正发布。脚本自动完成：前置检查→门禁→打包核对→升版本→
+#         publish→等 registry 真正生效（202 后轮询，不重发）→生成索引→提交 push→打 tag。
+NPM_TOKEN=<令牌> node scripts/release.mjs <ver>
+```
+
+令牌只从 `NPM_TOKEN` 读，脚本不写进任何文件；只在 publish 那一刻经命令行参数传入。脚本**不做** GitHub Release 和社区收录 PR——那需要人判断描述是否属实、要 gh 登录，脚本结束时会打印提醒。
+
+下面的手动版与脚本等价，供脚本不可用或需要逐步排查时照抄（`<ver>` 换成版本号，例如 `0.3.4`）：
 
 ```bash
 npm login --registry=https://registry.npmjs.org
