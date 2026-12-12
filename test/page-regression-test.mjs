@@ -41,6 +41,23 @@ function mockResponse(status, body) {
 }
 let translateResponder = () => mockResponse(200, { ok: true, jobId: 'job-batch-default', total: 1 });
 let cancelResponder = () => mockResponse(200, { ok: true, cancelled: true });
+// 隐藏名单：模拟宿主 /hide 只改本插件名单，回写 currentPayload.skills[].hidden。
+// 技能文件不动——这里连文件系统都没碰，进一步证明隐藏与卸载是两回事。
+const hiddenNames = new Set();
+function hideResponder(options) {
+  const raw = options && typeof options.body === 'string' ? options.body : '{}';
+  let body = {};
+  try { body = JSON.parse(raw); } catch {}
+  const names = Array.isArray(body.names) ? body.names : [];
+  if (body.hidden === true) names.forEach((n) => hiddenNames.add(n));
+  else names.forEach((n) => hiddenNames.delete(n));
+  currentPayload = {
+    ...currentPayload,
+    hidden: [...hiddenNames],
+    skills: currentPayload.skills.map((s) => ({ ...s, hidden: hiddenNames.has(s.name) })),
+  };
+  return mockResponse(200, { ok: true, hidden: [...hiddenNames], applied: names.length, value: body.hidden });
+}
 const fakeElement = () => ({
   style: {},
   setAttribute() {},
@@ -95,6 +112,7 @@ const sandbox = {
     requestLog.push({ url, method, body: options && typeof options.body === 'string' ? options.body : '' });
     if (url.includes('/translate')) return translateResponder(options);
     if (url.includes('/cancel')) return cancelResponder(options);
+    if (url.includes('/hide')) return hideResponder(options);
     if (url.includes('/status')) return mockResponse(200, statusPayload);
     const body = url.includes('/list') ? currentPayload : {};
     return mockResponse(200, body);
@@ -1878,6 +1896,77 @@ assert(
   `空索引时批量按钮数量为 0（实际 ${nodeText(batchStartButton())}）`,
 );
 assert(batchStartButton().props.disabled === true, '可翻译数量为 0 时批量按钮禁用');
+
+// ---------------------------------------------------------------- 批量隐藏
+const byData = (key) => renderer.root.findAll((n) => n.props && n.props[key] !== undefined)[0];
+const click = async (node) => {
+  assert(!!node, '待点击节点应存在');
+  await act(async () => {
+    node.props.onClick();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  });
+};
+
+// 先恢复夹具载荷（上一段是空索引），确保有技能可隐藏。
+await refreshWith(clonePayload());
+assert(byData('data-skw-manage-toggle'), '工具栏有批量隐藏入口');
+assert(!byData('data-skw-select'), '默认非管理模式，行不带选中标记');
+
+// 进入管理模式：每行变成可切换选中，仍只有一个可聚焦入口（a 本身）。
+await click(byData('data-skw-manage-toggle'));
+assert(!!byData('data-skw-manage-toggle'), '管理按钮进入后变为完成态');
+const selectableRows = renderer.root.findAll((n) => n.props && n.props['data-skw-select']);
+assert(selectableRows.length === rows().length, '管理模式下全部行可选中');
+assert(selectableRows.length > 0 && selectableRows[0].type === 'a', '选中入口仍是 a，未嵌套按钮');
+assert(selectableRows[0].props.role === 'checkbox', '管理模式行用 checkbox 语义');
+
+// 全选 → 选中计数 → 隐藏按钮出现（未二次确认前不显示确认）。
+await click(byData('data-skw-select-all'));
+const selectableAfter = renderer.root.findAll((n) => n.props && n.props['data-skw-select']);
+const selectedNow = selectableAfter.filter((n) => n.props['aria-selected'] === true);
+assert(selectableAfter.length > 0 && selectedNow.length === selectableAfter.length, '全选后所有行呈选中态');
+assert(!!buttonByText('隐藏所选'), '有"隐藏所选"按钮');
+assert(!byData('data-skw-hide-confirm'), '未二次确认前不显示确定按钮');
+
+// 点隐藏 → 出现二次确认（含数量）与取消，且未立即发 /hide。
+const hideCallsBefore = requestLog.filter((r) => r.url.includes('/hide')).length;
+await click(byData('data-skw-hide-arm'));
+assert(!!byData('data-skw-hide-confirm'), '二次确认出现确定按钮');
+assert(!!byData('data-skw-hide-cancel'), '二次确认提供取消按钮');
+assert(requestLog.filter((r) => r.url.includes('/hide')).length === hideCallsBefore, '二次确认前未发 /hide');
+await click(byData('data-skw-hide-cancel'));
+assert(!byData('data-skw-hide-confirm'), '取消后确认条收起');
+
+// 重新确认并执行隐藏：发 /hide，隐藏的技能从普通列表消失。
+await click(byData('data-skw-hide-arm'));
+await click(byData('data-skw-hide-confirm'));
+await act(async () => { await new Promise((resolve) => setTimeout(resolve, 120)); });
+const hideCalls = requestLog.filter((r) => r.url.includes('/hide'));
+assert(hideCalls.length >= 1, '确认后发出 /hide 请求');
+const hideBody = JSON.parse(hideCalls[hideCalls.length - 1].body);
+assert(hideBody.hidden === true && Array.isArray(hideBody.names) && hideBody.names.length > 0, '/hide 批量提交 names 且 hidden=true');
+assert(!byData('data-skw-manage-toggle') || textOf(byData('data-skw-manage-toggle')).includes('批量隐藏'), '隐藏成功后退出管理模式');
+assert(rows().length === 0, '全部隐藏后普通列表无行');
+assert(!!byData('data-skw-hide-undo'), '隐藏后出现撤销条');
+
+// "已隐藏"筛选能看到隐藏的技能（hidden 是独立视图，经 SKILL_FILTERS 白名单）。
+await click(buttonByText('已隐藏'));
+assert(rows().length > 0, '已隐藏视图列出被隐藏的技能');
+assert(JSON.stringify(renderer.toJSON()).includes('文件仍在你电脑上'), '已隐藏视图提示文件未被删除');
+
+// 撤销隐藏：技能回到普通列表。
+await act(async () => {
+  const undoBtn = renderer.root.findAll((n) => n.type === 'button' && textOf(n) === '撤销')[0];
+  assert(!!undoBtn, '撤销按钮存在');
+  undoBtn.props.onClick();
+  await new Promise((resolve) => setTimeout(resolve, 120));
+});
+const undoCalls = requestLog.filter((r) => r.url.includes('/hide'));
+assert(undoCalls.length >= 2 && JSON.parse(undoCalls[undoCalls.length - 1].body).hidden === false, '撤销发出 hidden=false 的 /hide');
+
+// 回到全部，确认技能已恢复显示（撤销写回 hidden=false，列表重新可见）。
+await click(buttonByText('全部'));
+assert(rows().length > 0, '撤销后普通列表恢复技能');
 
 await act(async () => { renderer.unmount(); });
 

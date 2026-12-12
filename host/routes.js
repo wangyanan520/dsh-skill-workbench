@@ -12,6 +12,7 @@ import {
 import {
   CATEGORY_FALLBACK,
   SETTINGS_MODES,
+  applyHiddenPatch,
   applySettingsPatch,
   hasAnyZh,
   loadBuiltinPack,
@@ -368,13 +369,20 @@ export function makeRoutes(ctx, { jobs, config } = {}) {
       projectStore,
       builtin,
     });
+    // hidden 只作为显示标记附加到每个 SkillView，不进 scan.js 契约。
+    // 名单来自本插件 index.json；不读、不写磁盘技能目录，因此对别的 AI 工具零影响。
+    const hiddenSet = new Set(userLoaded.store.hidden || []);
+    const skills = attachInstallSources(scan.skills).map((skill) => ({
+      ...skill,
+      hidden: hiddenSet.has(skill.name),
+    }));
     return {
       userLoaded,
       builtin,
       projectStore,
       categories: mergeCategories(builtin.categories, userLoaded.store.categories, projectStore.categories),
       ...scan,
-      skills: attachInstallSources(scan.skills),
+      skills,
     };
   };
 
@@ -814,6 +822,24 @@ export function makeRoutes(ctx, { jobs, config } = {}) {
 
   register('health', 'GET', async (req, res) => {
     ok(res, { version: pluginVersion() });
+  });
+
+  // POST /hide：批量隐藏/恢复显示技能。只改本插件 index.json 的隐藏名单，
+  // 不读、不写磁盘技能目录，不碰 .skill-lock.json —— 对其他 AI 工具零影响。
+  // 隐藏不是卸载：技能文件原地不动，随时可在「已隐藏」里恢复。
+  register('hide', 'POST', async (req, res) => {
+    const body = await readBody(req, res);
+    if (!body) return;
+    if (!Array.isArray(body.names)) {
+      fail(res, 400, 'ERR_BAD_REQUEST', 'names 必须是技能名数组');
+      return;
+    }
+    if (typeof body.hidden !== 'boolean') {
+      fail(res, 400, 'ERR_BAD_REQUEST', 'hidden 必须是布尔值');
+      return;
+    }
+    const hidden = await mutateUserStore((store) => applyHiddenPatch(store, body.names, body.hidden));
+    ok(res, { hidden, applied: body.names.length, value: body.hidden });
   });
 
   // POST /uninstall：把 ~/.agents/skills 下的个人技能移到回收站（可恢复/永久删除）。

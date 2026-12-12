@@ -403,7 +403,10 @@ export async function createFixture() {
     root,
     projectRoot,
     payload: {
-      skills: scanned.skills,
+      // 真实 /list 会给每个 SkillView 附加 hidden 显示标记（来自 index.json 的隐藏名单）。
+      // 夹具默认无隐藏技能，全部为 false；隐藏名单本身为空。
+      skills: scanned.skills.map((skill) => ({ ...skill, hidden: false })),
+      hidden: [],
       categories: scanned.stores.userStore.categories,
       coverage: scanned.coverage,
       generatedAt: scanned.generatedAt,

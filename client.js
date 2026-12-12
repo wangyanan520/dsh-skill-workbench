@@ -150,6 +150,7 @@
       'filter.untranslated': '未翻译',
       'filter.stale': '过期',
       'filter.draft': '未审核',
+      'filter.hidden': '已隐藏',
       'filter.placeholder': '搜索中文名 / 英文名 / 拼音 / 别名…',
       'filter.categoryAll': '全部分类',
       'table.name': '中文名',
@@ -164,6 +165,24 @@
       'table.clearFilters': '清除搜索与筛选',
       'list.open': '打开技能',
       'list.editAffordance': '编辑',
+      'list.manage': '批量隐藏',
+      'list.manageDone': '完成',
+      'list.selectAll': '全选本页',
+      'list.clearSelection': '清空选择',
+      'list.selected': '已选 {count} 个',
+      'list.hideSelected': '隐藏所选',
+      'list.restoreSelected': '恢复所选',
+      'list.restore': '恢复显示',
+      'list.hideConfirm': '确认隐藏这 {count} 个技能？只是不在本插件列表显示，技能文件不会被删除、别的 AI 工具照常用，随时可恢复。',
+      'list.restoreConfirm': '确认恢复这 {count} 个技能的显示？',
+      'list.confirmYes': '确认',
+      'list.confirmNo': '取消',
+      'list.hideUndo': '已隐藏 {count} 个技能',
+      'list.restoreUndo': '已恢复 {count} 个技能',
+      'list.undo': '撤销',
+      'list.hideFail': '操作失败，请重试',
+      'list.hiddenHint': '这里的技能只是从列表隐藏，文件仍在你电脑上，其他 AI 工具照常可用。',
+      'list.hiddenNone': '还没有隐藏任何技能。',
       'filter.label': '按审核状态筛选',
       'status.fresh': '正常',
       'status.stale': '过期',
@@ -437,6 +456,7 @@
       'filter.untranslated': 'Untranslated',
       'filter.stale': 'Stale',
       'filter.draft': 'Draft',
+      'filter.hidden': 'Hidden',
       'filter.placeholder': 'Search name / English name / pinyin / alias…',
       'filter.categoryAll': 'All categories',
       'table.name': 'Chinese name',
@@ -451,6 +471,24 @@
       'table.clearFilters': 'Clear search and filters',
       'list.open': 'Open skill',
       'list.editAffordance': 'Edit',
+      'list.manage': 'Batch hide',
+      'list.manageDone': 'Done',
+      'list.selectAll': 'Select page',
+      'list.clearSelection': 'Clear selection',
+      'list.selected': '{count} selected',
+      'list.hideSelected': 'Hide selected',
+      'list.restoreSelected': 'Restore selected',
+      'list.restore': 'Show again',
+      'list.hideConfirm': 'Hide these {count} skills? They are only hidden from this plugin; files stay on your computer, other AI tools keep working, and you can restore anytime.',
+      'list.restoreConfirm': 'Show these {count} skills again?',
+      'list.confirmYes': 'Confirm',
+      'list.confirmNo': 'Cancel',
+      'list.hideUndo': 'Hid {count} skills',
+      'list.restoreUndo': 'Restored {count} skills',
+      'list.undo': 'Undo',
+      'list.hideFail': 'Operation failed, please retry',
+      'list.hiddenHint': 'These skills are only hidden from the list. Their files stay on your computer and other AI tools work as usual.',
+      'list.hiddenNone': 'No hidden skills yet.',
       'filter.label': 'Filter by review status',
       'status.fresh': 'Fresh',
       'status.stale': 'Stale',
@@ -966,6 +1004,8 @@
           };
         }),
         install: isObject(source.install) ? source.install : null,
+        // hidden 是本插件的显示标记：宿主 /list 下发，透传给列表过滤与"已隐藏"视图。
+        hidden: source.hidden === true,
       };
     }
 
@@ -2089,7 +2129,7 @@
 
     var MODES = ['decorate', 'overlay', 'off'];
     // 合法筛选值：路由解析与工具栏共用一份，避免 #library?filter=bogus 把列表整空（R18）。
-    var SKILL_FILTERS = ['all', 'untranslated', 'stale', 'draft'];
+    var SKILL_FILTERS = ['all', 'untranslated', 'stale', 'draft', 'hidden'];
     // 状态徽章只认这四个 key；颜色一律走 --skw-status-* 主题变量，
     // 不再维护一份会和 THEME_VARS 漂移的硬编码色表（R20）。
     var STATUS_KEYS = { fresh: true, stale: true, untranslated: true, draft: true };
@@ -2318,6 +2358,14 @@
       var batchArmed = !!props.batchArmed;
       var batchJob = isObject(props.batchJob) ? props.batchJob : null;
       var batchCancelState = props.batchCancelState === 'cancelling' ? 'cancelling' : 'idle';
+      // 批量隐藏：manageMode 开启时每行点击切换选中；hidden 是独立显示标记，
+      // 不属于审核状态（fresh/stale/draft/untranslated），因此过滤时单独处理。
+      var manageMode = !!props.manageMode;
+      var selectedNames = toArray(props.selectedNames);
+      var hideArmed = !!props.hideArmed;
+      var hideBusy = !!props.hideBusy;
+      var hideError = asString(props.hideError);
+      var undoInfo = isObject(props.undoInfo) ? props.undoInfo : null;
 
       var lowered = asString(query).replace(/^\s+|\s+$/g, '').toLowerCase();
       var filters = SKILL_FILTERS;
@@ -2326,7 +2374,13 @@
       for (var i = 0; i < skills.length; i++) {
         var skill = skills[i];
         if (!skill || !skill.name) continue;
-        if (filter !== 'all' && skillStatusKey(skill) !== filter) continue;
+        // hidden 视图只列隐藏的；其余视图一律排除隐藏的，避免"隐藏"看起来没生效。
+        if (filter === 'hidden') {
+          if (skill.hidden !== true) continue;
+        } else {
+          if (skill.hidden === true) continue;
+          if (filter !== 'all' && skillStatusKey(skill) !== filter) continue;
+        }
         if (lowered && !matchSkillText(skill, lowered)) continue;
         if (categoryFilter) {
           var topIdOf = skill.zh ? resolveSection(index, skill.zh.category).id : 'untranslated';
@@ -2357,7 +2411,12 @@
       for (var cc = 0; cc < skills.length; cc++) {
         var countSkill = skills[cc];
         if (!countSkill || !countSkill.name) continue;
-        if (filter !== 'all' && skillStatusKey(countSkill) !== filter) continue;
+        if (filter === 'hidden') {
+          if (countSkill.hidden !== true) continue;
+        } else {
+          if (countSkill.hidden === true) continue;
+          if (filter !== 'all' && skillStatusKey(countSkill) !== filter) continue;
+        }
         if (lowered && !matchSkillText(countSkill, lowered)) continue;
         var ccId = countSkill.zh ? resolveSection(index, countSkill.zh.category).id : 'untranslated';
         categoryCounts[ccId] = (categoryCounts[ccId] || 0) + 1;
@@ -2453,9 +2512,12 @@
             {
               key: row.name,
               id: 'skw-row-' + encodeURIComponent(row.name),
-              href: '#skill/' + encodeURIComponent(row.name),
+              href: manageMode ? undefined : '#skill/' + encodeURIComponent(row.name),
               'data-skw-row': row.name,
-              'aria-label': tr('list.open') + ' ' + rowTitle,
+              'data-skw-select': manageMode ? row.name : undefined,
+              'aria-selected': manageMode ? selectedNames.indexOf(row.name) >= 0 : undefined,
+              role: manageMode ? 'checkbox' : undefined,
+              'aria-label': manageMode ? (selectedNames.indexOf(row.name) >= 0 ? '✓ ' : '') + rowTitle : tr('list.open') + ' ' + rowTitle,
               style: {
                 display: 'flex',
                 alignItems: 'flex-start',
@@ -2467,6 +2529,7 @@
                 color: 'inherit',
                 textDecoration: 'none',
                 cursor: 'pointer',
+                background: manageMode && selectedNames.indexOf(row.name) >= 0 ? 'var(--skw-hover, rgba(127,127,127,0.08))' : undefined,
               },
               onClick: (function (name) {
                 return function (event) {
@@ -2474,10 +2537,31 @@
                     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                     event.preventDefault();
                   } catch (e) {}
+                  // 管理模式下整行切换选中；仍只有一个可聚焦入口（这个 a），没有嵌套控件。
+                  if (manageMode) {
+                    if (typeof props.onToggleSelect === 'function') props.onToggleSelect(name);
+                    return;
+                  }
                   props.onOpen(name);
                 };
               })(row.name),
             },
+            manageMode
+              ? h(
+                  'span',
+                  {
+                    'aria-hidden': 'true',
+                    style: sx(STYLES.badge, {
+                      flex: '0 0 auto',
+                      minWidth: '18px',
+                      textAlign: 'center',
+                      borderColor: selectedNames.indexOf(row.name) >= 0 ? 'var(--skw-primary, #2563eb)' : 'rgba(127,127,127,0.45)',
+                      color: 'inherit',
+                    }),
+                  },
+                  selectedNames.indexOf(row.name) >= 0 ? '✓' : ''
+                )
+              : null,
             h(
               'div',
               { style: { flex: '1 1 320px', minWidth: '0' } },
@@ -2881,12 +2965,137 @@
                 )
               : null,
             h(
+              'button',
+              {
+                type: 'button',
+                'data-skw-manage-toggle': '1',
+                'aria-pressed': manageMode,
+                style: sx(STYLES.button, { fontSize: '12px' }),
+                onClick: function () {
+                  if (typeof props.onToggleManage === 'function') props.onToggleManage();
+                },
+                disabled: hideBusy,
+              },
+              manageMode ? tr('list.manageDone') : tr('list.manage')
+            ),
+            h(
               'span',
               { style: sx(STYLES.muted, STYLES.small) },
               props.batchText || tr('list.count', { count: rows.length })
             )
           )
         ),
+        manageMode
+          ? h(
+              'div',
+              { style: sx(STYLES.card, { marginTop: '8px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }) },
+              h(
+                'span',
+                { style: STYLES.small },
+                tr('list.selected', { count: selectedNames.length })
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  'data-skw-select-all': '1',
+                  style: sx(STYLES.button, { fontSize: '12px' }),
+                  onClick: function () {
+                    if (typeof props.onSelectAll === 'function') props.onSelectAll(rows.map(function (r) { return r.name; }));
+                  },
+                  disabled: hideBusy,
+                },
+                tr('list.selectAll')
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  style: sx(STYLES.button, { fontSize: '12px' }),
+                  onClick: function () {
+                    if (typeof props.onClearSelection === 'function') props.onClearSelection();
+                  },
+                  disabled: hideBusy || selectedNames.length === 0,
+                },
+                tr('list.clearSelection')
+              ),
+              hideBusy
+                ? null
+                : hideArmed
+                  ? h(
+                      'span',
+                      { style: sx(STYLES.row, { gap: '6px', marginLeft: 'auto', flexWrap: 'wrap' }) },
+                      h(
+                        'span',
+                        { style: sx(STYLES.small, { color: 'var(--skw-warning, inherit)' }) },
+                        tr(filter === 'hidden' ? 'list.restoreConfirm' : 'list.hideConfirm', { count: selectedNames.length })
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          'data-skw-hide-confirm': '1',
+                          style: sx(STYLES.button, { fontSize: '12px', borderColor: 'var(--skw-primary, #2563eb)' }),
+                          onClick: function () {
+                            if (typeof props.onConfirmHide === 'function') props.onConfirmHide();
+                          },
+                          disabled: selectedNames.length === 0,
+                        },
+                        tr('list.confirmYes')
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          'data-skw-hide-cancel': '1',
+                          style: sx(STYLES.button, { fontSize: '12px' }),
+                          onClick: function () {
+                            if (typeof props.onCancelHideArm === 'function') props.onCancelHideArm();
+                          },
+                        },
+                        tr('list.confirmNo')
+                      )
+                    )
+                  : h(
+                      'button',
+                      {
+                        type: 'button',
+                        'data-skw-hide-arm': '1',
+                        style: sx(STYLES.button, { fontSize: '12px', marginLeft: 'auto', borderColor: 'var(--skw-primary, #2563eb)' }),
+                        onClick: function () {
+                          if (typeof props.onArmHide === 'function') props.onArmHide();
+                        },
+                        disabled: selectedNames.length === 0,
+                      },
+                      tr(filter === 'hidden' ? 'list.restoreSelected' : 'list.hideSelected', { count: selectedNames.length })
+                    ),
+              hideError
+                ? h('span', { role: 'alert', 'data-skw-hide-error': '1', style: sx(STYLES.small, { color: 'var(--skw-danger, inherit)', flexBasis: '100%' }) }, hideError)
+                : null
+            )
+          : null,
+        !manageMode && undoInfo
+          ? h(
+              'div',
+              { role: 'status', 'data-skw-hide-undo': '1', style: sx(STYLES.card, { marginTop: '8px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }) },
+              h('span', { style: STYLES.small }, undoInfo.text),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  style: sx(STYLES.button, { fontSize: '12px' }),
+                  onClick: undoInfo.onUndo,
+                },
+                tr('list.undo')
+              )
+            )
+          : null,
+        filter === 'hidden' && !manageMode
+          ? h('div', { style: sx(STYLES.small, { marginTop: '8px', opacity: 0.85 }) }, tr('list.hiddenHint'))
+          : null,
+        filter === 'hidden' && !manageMode && !rows.length
+          ? h('div', { style: sx(STYLES.muted, { marginTop: '8px' }) }, tr('list.hiddenNone'))
+          : null,
         batchPanel,
         h('div', { style: { marginTop: '4px' } }, listRows)
       );
@@ -4138,12 +4347,22 @@
       var [batchJob, setBatchJob] = useState(null);
       var [batchCancelState, setBatchCancelState] = useState('idle');
       var [singleJobId, setSingleJobId] = useState('');
+      // 批量隐藏：manageMode 开关、选中名单、二次确认限时、撤销条。
+      // 隐藏只改本插件名单，不碰技能文件；选中态是临时 UI 状态，不进 hash。
+      var [manageMode, setManageMode] = useState(false);
+      var [selectedNames, setSelectedNames] = useState([]);
+      var [hideArmedUntil, setHideArmedUntil] = useState(0);
+      var [hideBusy, setHideBusy] = useState(false);
+      var [hideError, setHideError] = useState('');
+      var [undoInfo, setUndoInfo] = useState(null);
       // 体检列表默认只列 5 条，展开状态按分组记，避免把整页撑爆。
       var [healthExpanded, setHealthExpanded] = useState({});
       // 后台刷新失败不该把整页顶成错误态：单独一个会自动消失的提示（R12）。
       var [refreshError, setRefreshError] = useState('');
       var refreshErrorTimer = React.useRef(null);
       var batchArmedTimer = React.useRef(null);
+      var hideArmedTimer = React.useRef(null);
+      var hideBusyRef = React.useRef(false);
       var batchStartRef = React.useRef(false);
       var batchRetryRef = React.useRef(false);
       var dataRef = React.useRef(null);
@@ -4935,6 +5154,120 @@
         clearBatchArmedTimer();
         setBatchArmedUntil(0);
       }
+      function clearHideArmedTimer() {
+        if (hideArmedTimer.current) clearTimeout(hideArmedTimer.current);
+        hideArmedTimer.current = null;
+      }
+      // 进入/退出批量管理：退出时清空选中与二次确认，避免残留状态。
+      function toggleManage() {
+        if (hideBusyRef.current) return;
+        resetBatchArmed();
+        clearHideArmedTimer();
+        setHideArmedUntil(0);
+        setHideError('');
+        setSelectedNames([]);
+        setUndoInfo(null);
+        setManageMode(function (value) { return !value; });
+      }
+      function toggleSelect(name) {
+        if (!name) return;
+        setSelectedNames(function (prev) {
+          var next = toArray(prev);
+          var index = next.indexOf(name);
+          if (index >= 0) next.splice(index, 1);
+          else next.push(name);
+          return next;
+        });
+      }
+      function selectAllShown(names) {
+        setSelectedNames(toArray(names).slice());
+      }
+      function clearSelection() {
+        setSelectedNames([]);
+      }
+      function armHide() {
+        if (hideBusyRef.current || selectedNames.length === 0 || hideArmedUntil) return;
+        clearHideArmedTimer();
+        setHideError('');
+        setHideArmedUntil(Date.now() + 5000);
+        hideArmedTimer.current = setTimeout(function () {
+          hideArmedTimer.current = null;
+          setHideArmedUntil(0);
+        }, 5000);
+      }
+      function cancelHideArm() {
+        clearHideArmedTimer();
+        setHideArmedUntil(0);
+      }
+      // 真正执行隐藏/恢复：只发 /hide（宿写本插件名单，不碰技能文件）。
+      // value=true 隐藏所选，false 恢复；成功后刷新索引让 hidden 标记立即生效。
+      function submitHide(names, value, okKey) {
+        if (hideBusyRef.current || !names || names.length === 0) return;
+        hideBusyRef.current = true;
+        setHideBusy(true);
+        setHideError('');
+        resetBatchArmed();
+        clearHideArmedTimer();
+        setHideArmedUntil(0);
+        apiPost(API_BASE + '/hide', { names: names, hidden: value })
+          .then(function () {
+            return loadIndex(true).then(function () {
+              return refresh(true, true);
+            });
+          })
+          .then(function () {
+            hideBusyRef.current = false;
+            setHideBusy(false);
+            setSelectedNames([]);
+            setManageMode(false);
+            var count = names.length;
+            setNotice({ kind: 'ok', text: tr(okKey, { count: count }) });
+            setUndoInfo({
+              text: tr(okKey, { count: count }),
+              onUndo: function () {
+                undoHide(names, !value);
+              },
+            });
+          })
+          .catch(function () {
+            hideBusyRef.current = false;
+            setHideBusy(false);
+            setHideError(tr('list.hideFail'));
+            setNotice({ kind: 'error', text: tr('list.hideFail') });
+          });
+      }
+      function undoHide(names, hiddenValue) {
+        if (hideBusyRef.current || !names || names.length === 0) return;
+        setUndoInfo(null);
+        submitHideCustom(names, hiddenValue, !hiddenValue);
+      }
+      // 撤销走与确认相同的写路径，但成功后不再叠加新的撤销条。
+      function submitHideCustom(names, hiddenValue, okKey) {
+        if (hideBusyRef.current || !names || names.length === 0) return;
+        hideBusyRef.current = true;
+        setHideBusy(true);
+        setHideError('');
+        apiPost(API_BASE + '/hide', { names: names, hidden: hiddenValue })
+          .then(function () {
+            return loadIndex(true).then(function () { return refresh(true, true); });
+          })
+          .then(function () {
+            hideBusyRef.current = false;
+            setHideBusy(false);
+            setNotice({ kind: 'ok', text: tr(okKey, { count: names.length }) });
+          })
+          .catch(function () {
+            hideBusyRef.current = false;
+            setHideBusy(false);
+            setNotice({ kind: 'error', text: tr('list.hideFail') });
+          });
+      }
+      function confirmHide() {
+        if (hideBusyRef.current || selectedNames.length === 0) return;
+        var names = selectedNames.slice();
+        var hiding = filter !== 'hidden';
+        submitHide(names, hiding, hiding ? 'list.hideUndo' : 'list.restoreUndo');
+      }
       function changeBatchScope(next) {
         var scope = next === 'stale' ? 'stale' : 'untranslated';
         // 切换范围时旧确认必须作废，避免拿旧数量去启动新范围。
@@ -5261,6 +5594,19 @@
             onBatchCancelJob: cancelBatchJob,
             onBatchRetry: retryBatchFailures,
             onBatchDismiss: dismissBatchOutcome,
+            manageMode: manageMode,
+            selectedNames: selectedNames,
+            hideArmed: !!hideArmedUntil,
+            hideBusy: hideBusy,
+            hideError: hideError,
+            undoInfo: undoInfo,
+            onToggleManage: toggleManage,
+            onToggleSelect: toggleSelect,
+            onSelectAll: selectAllShown,
+            onClearSelection: clearSelection,
+            onArmHide: armHide,
+            onConfirmHide: confirmHide,
+            onCancelHideArm: cancelHideArm,
             onOpen: function (name) {
               setSelected(name);
               setNotice(null);

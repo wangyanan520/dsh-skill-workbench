@@ -28,6 +28,7 @@ import {
 } from './install-source.js';
 import {
   DEFAULT_SETTINGS,
+  applyHiddenPatch,
   applySettingsPatch,
   defaultStore,
   loadBuiltinPack,
@@ -37,6 +38,7 @@ import {
   mergeZhLayers,
   mutateUserStore,
   normalizeEntry,
+  normalizeHidden,
   normalizeReviewedBy,
   normalizeZh,
 } from './store.js';
@@ -984,6 +986,18 @@ async function main() {
     });
 
     // ---- 6. 用户 store 持久化 / 损坏备份
+    await test('隐藏名单：normalizeHidden 去重去空 + applyHiddenPatch 批量增删幂等', async () => {
+      assert.deepEqual(normalizeHidden(['a', 'b', 'a', '  ', 'c', null, '  b  ']), ['a', 'b', 'c']);
+      assert.deepEqual(normalizeHidden('not-array'), []);
+      const store = defaultStore();
+      assert.deepEqual(store.hidden, [], 'defaultStore 应含空 hidden');
+      assert.deepEqual(applyHiddenPatch(store, ['a', 'b', 'a'], true), ['a', 'b']);
+      assert.deepEqual(applyHiddenPatch(store, ['b'], true), ['a', 'b'], '重复隐藏幂等');
+      assert.deepEqual(applyHiddenPatch(store, ['a'], false), ['b']);
+      assert.deepEqual(applyHiddenPatch(store, ['missing'], false), ['b'], '移出不存在的名字不变');
+      assert.deepEqual(applyHiddenPatch(store, [], true), ['b'], '空数组不改变');
+    });
+
     await test('用户 store：缺失 → 写入 → 读回', async () => {
       const missing = loadUserStore();
       assert.equal(missing.status, 'missing');
@@ -1116,7 +1130,7 @@ async function main() {
     // ---- 8. HTTP 路由（fake req/res，真 handler）
     const fake = makeFakeContext();
     applyHostPlugin(fake.ctx);
-    assert.equal(fake.registered.length, 17, '应注册 17 条路由');
+    assert.equal(fake.registered.length, 18, '应注册 18 条路由');
     const routeMap = new Map(fake.registered.map((route) => [route.path, route]));
     const listRoute = routeMap.get('/api/dsh-skill-workbench/list');
     const statusRoute = routeMap.get('/api/dsh-skill-workbench/status');
@@ -1129,6 +1143,7 @@ async function main() {
     const translateRoute = routeMap.get('/api/dsh-skill-workbench/translate');
     const cancelRoute = routeMap.get('/api/dsh-skill-workbench/cancel');
     const diagRoute = routeMap.get('/api/dsh-skill-workbench/diag');
+    const hideRoute = routeMap.get('/api/dsh-skill-workbench/hide');
     const uninstallRoute = routeMap.get('/api/dsh-skill-workbench/uninstall');
     const trashRoute = routeMap.get('/api/dsh-skill-workbench/trash');
     const restoreRoute = routeMap.get('/api/dsh-skill-workbench/restore');
@@ -1147,6 +1162,7 @@ async function main() {
         translateRoute,
         cancelRoute,
         diagRoute,
+        hideRoute,
         uninstallRoute,
         trashRoute,
         restoreRoute,
@@ -1212,6 +1228,55 @@ async function main() {
       const { status, json } = await callRoute(listRoute, { url: '/api/dsh-skill-workbench/list?cwd=relative/path' });
       assert.equal(status, 400);
       assert.equal(json.code, 'ERR_BAD_REQUEST');
+    });
+
+    await test('HTTP：hide 只写本插件名单、不碰技能目录，且可批量/恢复/幂等', async () => {
+      const demoSkillMd = join(projectDir, '.agents', 'skills', 'demo-skill', 'SKILL.md');
+      const beforeContent = readFileSync(demoSkillMd, 'utf8');
+
+      // 隐藏前：demo-skill 的 hidden 为 false
+      const before = await callRoute(listRoute, { url: listWithProject });
+      assert.equal(before.json.skills.find((s) => s.name === 'demo-skill').hidden, false);
+
+      // 批量隐藏两个技能（一个不存在也接受，名单只记名字）
+      const hidden = await callRoute(hideRoute, {
+        method: 'POST',
+        body: { names: ['demo-skill', 'ghost-skill', 'demo-skill'], hidden: true },
+      });
+      assert.equal(hidden.status, 200);
+      assert.equal(hidden.json.ok, true);
+      assert.deepEqual(hidden.json.hidden, ['demo-skill', 'ghost-skill'], '去重且保序');
+      assert.equal(hidden.json.applied, 3, 'applied 报原始提交数');
+
+      // /list 下发 hidden 标记，且技能文件原地不动
+      const after = await callRoute(listRoute, { url: listWithProject });
+      assert.equal(after.json.skills.find((s) => s.name === 'demo-skill').hidden, true);
+      assert.equal(after.json.skills.find((s) => s.name === 'demo-skill').path, join(projectDir, '.agents', 'skills', 'demo-skill', 'SKILL.md'));
+      assert.equal(readFileSync(demoSkillMd, 'utf8'), beforeContent, '隐藏不得改动技能文件');
+      assert.ok(existsSync(demoSkillMd), '隐藏不得移走技能文件');
+      assert.equal(loadUserStore().store.hidden.length, 2, '名单只写入本插件 index.json');
+
+      // 幂等：重复隐藏不重复添加
+      const again = await callRoute(hideRoute, { method: 'POST', body: { names: ['demo-skill'], hidden: true } });
+      assert.deepEqual(again.json.hidden, ['demo-skill', 'ghost-skill']);
+
+      // 恢复显示：从名单移除，技能文件仍不动
+      const shown = await callRoute(hideRoute, { method: 'POST', body: { names: ['demo-skill'], hidden: false } });
+      assert.deepEqual(shown.json.hidden, ['ghost-skill']);
+      const restored = await callRoute(listRoute, { url: listWithProject });
+      assert.equal(restored.json.skills.find((s) => s.name === 'demo-skill').hidden, false);
+
+      // 参数校验
+      const badNames = await callRoute(hideRoute, { method: 'POST', body: { names: 'demo-skill', hidden: true } });
+      assert.equal(badNames.status, 400);
+      assert.equal(badNames.json.code, 'ERR_BAD_REQUEST');
+      const badFlag = await callRoute(hideRoute, { method: 'POST', body: { names: ['x'], hidden: 'yes' } });
+      assert.equal(badFlag.status, 400);
+      assert.equal(badFlag.json.code, 'ERR_BAD_REQUEST');
+
+      // 清空名单，避免污染后续路由测试
+      await callRoute(hideRoute, { method: 'POST', body: { names: ['ghost-skill'], hidden: false } });
+      assert.deepEqual(loadUserStore().store.hidden, []);
     });
 
     await test('HTTP：save 写入条目并计算 fresh 状态', async () => {
@@ -2033,19 +2098,19 @@ async function main() {
     await test('applyHostPlugin 重复挂载：后挂载者接管，旧 disposer 不误删', () => {
       const second = makeFakeContext();
       applyHostPlugin(second.ctx);
-      assert.equal(second.registered.length, 17, '重复挂载应由新实例接管注册');
-      assert.equal(fake.released.length, 17, '接管时应释放旧实例注册的路由');
+      assert.equal(second.registered.length, 18, '重复挂载应由新实例接管注册');
+      assert.equal(fake.released.length, 18, '接管时应释放旧实例注册的路由');
       fake.cleanup();
       assert.equal(second.released.length, 0, '旧实例的迟到 cleanup 不得卸载新挂载');
       const third = makeFakeContext();
       applyHostPlugin(third.ctx);
-      assert.equal(third.registered.length, 17, '再次挂载应再次接管');
-      assert.equal(second.released.length, 17, '被接管的实例应释放自己注册的路由');
+      assert.equal(third.registered.length, 18, '再次挂载应再次接管');
+      assert.equal(second.released.length, 18, '被接管的实例应释放自己注册的路由');
       third.cleanup();
-      assert.equal(third.released.length, 17, '自身 cleanup 应释放全部路由');
+      assert.equal(third.released.length, 18, '自身 cleanup 应释放全部路由');
       const fourth = makeFakeContext();
       applyHostPlugin(fourth.ctx);
-      assert.equal(fourth.registered.length, 17, '全部清理后应允许重新挂载');
+      assert.equal(fourth.registered.length, 18, '全部清理后应允许重新挂载');
       fourth.cleanup();
     });
 
@@ -2081,15 +2146,15 @@ async function main() {
       assert.equal(typeof entry.apply, 'function');
       const fourth = makeFakeContext();
       entry.apply(fourth.ctx, {});
-      assert.equal(fourth.registered.length, 17);
+      assert.equal(fourth.registered.length, 18);
       fourth.cleanup();
     });
 
     // ---- 11. makeRoutes 只读构造
-    await test('makeRoutes 生成 17 条 exact 路由且均带 handler', () => {
+    await test('makeRoutes 生成 18 条 exact 路由且均带 handler', () => {
       const jobs = { start: () => ({ jobId: 'x', total: 0 }), cancel: () => false, get: () => null, snapshot: () => [], dispose: () => {} };
       const routes = makeRoutes({ skills: { list: async () => [] }, workingDirectory: { get: () => null } }, { jobs });
-      assert.equal(routes.length, 17);
+      assert.equal(routes.length, 18);
       for (const route of routes) {
         assert.equal(route.kind, 'exact');
         assert.ok(route.path.startsWith('/api/dsh-skill-workbench/'));

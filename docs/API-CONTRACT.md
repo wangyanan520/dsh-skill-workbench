@@ -64,6 +64,7 @@
     "translatorModel": "deepseek-flash"
   },
   "categories": [ /* 可覆盖内置分类字段；未覆盖的沿用内置 */ ],
+  "hidden": ["skill-a", "skill-b"],  // 隐藏名单：仅本插件显示层用，不碰磁盘技能文件
   "entries": {
     "agent-reach": {
       "dirName": "agent-reach",
@@ -78,6 +79,8 @@
 ```
 
 `reviewedBy` 只存在于 entry 顶层，**不写进 `zh`**；合法值为 `human | assistant | import | builtin | unknown`，非法或缺失归一为 `null`。`schemaVersion` 仍为 1，不做数据迁移，读取时也不改写磁盘。
+
+`hidden` 是技能名数组（去重、去空、保序），**只控制本插件列表是否显示该技能**：宿主在 `/list` 给每个 SkillView 附加 `hidden:boolean`。隐藏**不移动、不删除任何技能文件**，也不改 `.skill-lock.json`，因此对共享 `~/.agents/skills` 目录的其他 AI 工具零影响——这是它与 `/uninstall`（真搬走文件）的本质区别。旧索引无 `hidden` 时读取为空数组。
 
 读取默认值（只在 `scan.js` 组装 `SkillView.layers[]` 时计算，不落盘）：
 
@@ -136,6 +139,7 @@ stripFrontmatter(s): 若 s 以 "---\n"（或 "---\r\n"）开头，找到其后�
 | POST | `diag` | `{mode, decorated:boolean, rows:number, error?:string, at}` | `{ok:true}`（写 diagnostics.json，只保留最后一次） |
 | GET | `source?name=<技能名>&cwd?&refresh=1` | — | 从技能安装记录（`~/.agents/.skill-lock.json`）找到该技能的 GitHub 仓库，抓取 README 里的一句话简介。`{ok, install:{source,sourceUrl,skillPath,installedAt,updatedAt}|null, cached:boolean, zh:{file,url,branch,summary,lang:"zh"|"en"}|null}`；无安装来源时 `install:null, zh:null, reason:"no-install-source"`；只允许 `raw.githubusercontent.com`，结果缓存 7 天，`refresh=1` 强制刷新 |
 | POST | `source/batch` | `{cwd?, limit?=6}` | 给「未翻译」且有安装来源的个人技能批量补简介：候选为 `source.kind==="user-agents"` + `install.sourceUrl` + `status==="untranslated"`；只写 `summary`（≤60 字，`origin:"import"`、`review:"draft"`），单次最多 20 个、并发 3，缓存复用 `/source`（未命中才抓取，7 天）。`{ok, attempted, filled, remaining, items:[{name,ok,lang?,file?}]}`；无候选时全 0 |
+| POST | `hide` | `{names:string[], hidden:boolean}` | 批量隐藏/恢复显示：只改 `index.json` 的 `hidden` 名单，不碰磁盘技能文件与锁文件，对其他工具零影响。`hidden:true` 加入、`false` 移出，幂等去重；`{ok, hidden:string[], applied:number, value:boolean}`；参数非法 → 400 `ERR_BAD_REQUEST`。隐藏是显示层操作，`/list` 会给每个 SkillView 下发 `hidden:boolean` |
 | POST | `uninstall` | `{name, cwd?}` | 只允许 `source.kind === "user-agents"` 的个人技能；把技能目录移到回收站（`<pluginDataDir>/trash/<id>/` + `<id>.meta.json`），并删除 `~/.agents/.skill-lock.json` 里的安装记录与用户层中文条目。`{ok, trashed:{id,name}}`；非个人技能 403 `ERR_NOT_UNINSTALLABLE` |
 | GET | `trash` | — | `{ok, entries:[{id,name,originalPath,trashedAt,present}]}`，按 `trashedAt` 降序 |
 | POST | `restore` | `{id}` | 把回收站条目移回 `~/.agents/skills/<name>`；目标已存在或原路径不在当前 agents 目录 → 400 `ERR_RESTORE`。`{ok, restored:{id,name}}` |

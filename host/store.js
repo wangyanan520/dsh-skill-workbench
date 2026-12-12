@@ -46,7 +46,19 @@ export function defaultStore() {
     settings: defaultSettings(),
     categories: [],
     entries: {},
+    hidden: [],
   };
+}
+
+/** 隐藏名单：去重、只留非空字符串、保持顺序。隐藏只改本插件显示，不碰磁盘技能目录。 */
+export function normalizeHidden(input) {
+  if (!Array.isArray(input)) return [];
+  const result = [];
+  for (const item of input) {
+    const name = trimString(item);
+    if (name !== '' && !result.includes(name)) result.push(name);
+  }
+  return result;
 }
 
 export function sanitizeSettings(input, base = DEFAULT_SETTINGS) {
@@ -248,6 +260,7 @@ export function normalizeStore(data) {
   store.settings = sanitizeSettings(data.settings);
   store.categories = normalizeCategoryPatches(data.categories);
   store.entries = normalizeEntries(data.entries);
+  store.hidden = normalizeHidden(data.hidden);
   return store;
 }
 
@@ -383,4 +396,19 @@ export function mutateUserStore(mutator) {
 export function applySettingsPatch(store, patch) {
   store.settings = sanitizeSettings(patch, store.settings);
   return store.settings;
+}
+
+/**
+ * 批量改隐藏名单：names 为技能名数组，hidden=true 加入、false 移出。
+ * 返回本次实际改变的名单（完整的隐藏数组），幂等：重复隐藏不报错、不重复。
+ */
+export function applyHiddenPatch(store, names, hidden) {
+  const current = normalizeHidden(store.hidden);
+  const targets = normalizeHidden(names);
+  const next = hidden ? [...current] : current.filter((name) => !targets.includes(name));
+  if (hidden) {
+    for (const name of targets) if (!next.includes(name)) next.push(name);
+  }
+  store.hidden = next;
+  return next;
 }
