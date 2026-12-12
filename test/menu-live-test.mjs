@@ -99,7 +99,11 @@ let allSkills = [];
 const listRes = await fetch(new URL('api/dsh-skill-workbench/list', ORIGIN));
 const listBody = await listRes.json();
 allSkills = listBody.skills || [];
-assert(allSkills.length >= 44, '真实 /list 返回 ' + allSkills.length + ' 条技能');
+assert(allSkills.length > 0, '真实 /list 返回 ' + allSkills.length + ' 条技能');
+
+// 翻译覆盖与分类名都来自真实 /list；本机技能集可能部分翻译、分类名可能被用户改过。
+const zhByName = new Map(allSkills.map((skill) => [skill.name, skill.zh && skill.zh.name ? skill.zh.name : null]));
+const researchCategory = (Array.isArray(listBody.categories) ? listBody.categories : []).find((category) => category.id === 'research');
 
 sources.push(skillSource);
 for (let i = 0; i < 40 && !skillSource.__dsh_skill_i18n_mark__; i++) {
@@ -108,14 +112,21 @@ for (let i = 0; i < 40 && !skillSource.__dsh_skill_i18n_mark__; i++) {
 assert(!!skillSource.__dsh_skill_i18n_mark__, '包装器在 500ms 轮询内找到并包装了官方 source');
 
 const fullRows = await skillSource.candidates({ sessionId: 'test' }, { query: '' });
-assert(Array.isArray(fullRows) && fullRows.length >= 44, '装饰后返回全量候选（' + (fullRows && fullRows.length) + ' 行）');
-assert(fullRows.every((row) => typeof row.label === 'string' && /[\u4e00-\u9fff]/.test(row.label)), '全部候选都有中文 label（' + fullRows.length + '/' + fullRows.length + '）');
+assert(Array.isArray(fullRows) && fullRows.length === allSkills.length, '装饰后返回全量候选（' + (fullRows && fullRows.length) + ' 行）');
+const translatedRows = fullRows.filter((row) => zhByName.get(row.name));
+const untranslatedRows = fullRows.filter((row) => !zhByName.get(row.name));
+assert(translatedRows.length > 0, '已翻译候选有中文 label（' + translatedRows.length + ' 行）');
+assert(translatedRows.every((row) => row.label === zhByName.get(row.name)), '已翻译候选 label 与 /list 中文名一致');
+assert(
+  untranslatedRows.every((row) => (row.label === undefined || row.label === row.name) && row.section === '未翻译'),
+  '未翻译候选回退英文 label 且 section=「未翻译」'
+);
 assert(fullRows.every((row) => typeof row.section === 'string' && /[\u4e00-\u9fff]/.test(row.section)), '全部候选都有中文分类 section');
 
 const reach = fullRows.find((row) => row.name === 'agent-reach');
 assert(!!reach, '候选中保留英文 name=agent-reach');
 assert(reach && reach.label === '全网调研', '行 label 显示中文名「全网调研」');
-assert(reach && reach.section === '信息数据与可视化', '行 section 显示中文分类「信息数据与可视化」');
+assert(reach && reach.section === (researchCategory ? researchCategory.zh : reach.section), '行 section 显示中文分类「' + (reach && reach.section) + '」');
 assert(reach && typeof reach.description === 'string' && /[\u4e00-\u9fff]/.test(reach.description), '行 description 为中文简介：「' + (reach && reach.description) + '」');
 
 const queryRows = await skillSource.candidates({ sessionId: 'test' }, { query: '调研' });
@@ -131,7 +142,7 @@ await new Promise((r) => setTimeout(r, 300));
 const statusRes = await fetch(new URL('api/dsh-skill-workbench/status', ORIGIN));
 const statusBody = await statusRes.json();
 const last = statusBody.diagnostics && statusBody.diagnostics.lastClientDecorate;
-assert(!!last && last.decorated === true && last.rows >= 44, '宿主已收到客户端装饰诊断 decorated=true rows=' + (last && last.rows));
+assert(!!last && last.decorated === true && last.rows === allSkills.length, '宿主已收到客户端装饰诊断 decorated=true rows=' + (last && last.rows));
 
 console.log(process.exitCode ? 'MENU LIVE TEST FAILED' : 'MENU LIVE TEST ALL GREEN');
 process.exit(process.exitCode || 0);

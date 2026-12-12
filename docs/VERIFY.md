@@ -1,35 +1,67 @@
 # dsh-skill-workbench「技能管理」· 交付前最终核对（Lead）
 
-- 日期：2026-11-21（0.4.0 验证；下方「一～七」为 2026-11-12 的 0.3.0 历史记录）
+- 日期：2026-11-21（0.4.0 真机验证；下方「一～七」为 2026-11-12 的 0.3.0 历史记录）
 - 插件目录：`<path-to-this-repo>`
-- 包名：`dsh-skill-workbench`（0.4.0 开发线；`package.json` 仍 0.3.5，发版时统一 bump）
-- 安装位置：desktop profile（`<USER_HOME>\.dsh\profiles\desktop`，依赖 `link:<path-to-this-repo>`）
-- 运行中 App：51825 未启动；61062 的 DSH Web GUI 有插件，但 `/health` 返回 0.3.4，是旧安装，不作为 0.4.0 验证目标
+- 包名：`dsh-skill-workbench@0.4.0`（npm 发布版，非 link）
+- 安装位置：desktop profile（`<USER_HOME>/.dsh/profiles/desktop`，依赖 `dsh-skill-workbench: 0.4.0`）
+- 运行中 App：桌面端已在 2026-11-21 14:45 重启，当前宿主 62686 加载 0.4.0（`/health` → `{"ok":true,"version":"0.4.0"}`），61062 已关闭。重启前的临时验证实例 51825（desktop profile 副本）已停止并删除，联调随后在 62686 真实宿主复跑全绿。
 - 历史包名：`dsh-skill-i18n`（v0.2.0，目录 `<WORKSPACE>\dsh-skill-i18n` 仅作归档，已从 profile 移除、不再加载）
 
 ## 0.4.0 验证结果（2026-11-21）
 
-环境：`main` @ `5ea3a03`（0.4.0 代码合并点；含 review 修复与跟进测试；后续仅文档更新），Node v24.4.0，macOS。
+环境：`main` @ `35ea08f`（0.4.0 发布提交），Node v24.4.0，macOS；npm 上 `dsh-skill-workbench@0.4.0`（2026-11-21T06:14:32Z 发布，latest）。
+
+安装（真实宿主 profile）：
 
 ```bash
-node --check client.js                 # OK，无输出
-npm run selftest                       # client 32 组；host 68 checks；validate 98 条 0 错误
+cd ~/.dsh/profiles/desktop
+dsh plugin --profile desktop add dsh-skill-workbench@0.4.0 --config.minimum-release-age=0
+# pnpm 输出：- dsh-skill-workbench 0.3.4 + dsh-skill-workbench 0.4.0
+```
+
+- 安装前备份：`package.json.bak-20261121-142428`、`pnpm-lock.yaml.bak-20261121-142428`；用户数据备份 `~/.dsh/dsh-skill-workbench.bak-20261121-142533`。
+- 安装后桌面端宿主 61062 仍运行 0.3.4（运行中进程持有旧模块），0.4.0 需等桌面端重启才加载。`dshmarket` 的市场更新会把刚发布的 0.4.0 按 release-age 策略 held，且 `/dsh-market/toggle` 对 carrier 插件要求重启，均不能绕过。**2026-11-21 14:45 桌面端已重启：62686 的 `/health` 返回 0.4.0，61062 关闭。**
+- 为不中断会话，重启前先在 51825 用 desktop profile 的副本（`desktop-verify`）做完首轮联调：`cp -cR desktop desktop-verify`，`dsh --profile desktop-verify --no-open --port 51825 --host 127.0.0.1`，`/health` → 0.4.0；验证后实例停止、副本删除。桌面端重启后又在 62686 真实宿主复跑同一套测试，结果一致。
+
+离线门禁（全绿）：
+
+```bash
+node --check client.js                 # OK
+node --check host/routes.js            # OK
+npm run selftest                       # client 32 组；host 68 checks / 0 failed；validate 98 条 0 错误
 npm run test:page                      # PAGE REGRESSION ALL GREEN + WRITE PATH HARNESS ALL GREEN
 npm run check:contrast                 # 对比度审计通过（亮/暗各 11 项）
-npm run audit:zh:selftest              # 规则自检通过 8 项
-npm run audit:zh:ci                    # 98 个技能，P1 0 / P2 0，98 干净
+npm run audit:zh:ci                    # 内置包 98 条，P1 0 / P2 0
 git diff --check                       # 0
 ```
 
-- `npm run selftest`：client 32 组全绿；host 68 checks、0 failed；`translations/validate.mjs` 98 条结构/字段/拼音/去重 0 错误（磁盘 48、本机命中 56、42 个「包里有磁盘没有」的漂移警告，退出码 0）。
-- `npm run test:page`：页面回归与写路径都全绿；夹具 7 条（内置命中 4 / 本地仅补 1 / 没中文 2 / 来源未知 0；stale 1、draft 1；孤儿 1、同名遮蔽 1）。写路径 A 保存、B 审核只落 review（含内置生效中文不被丢）、C 脏检查四条离开路径、D URL hash 前进后退均真实经过 `makeRoutes` 与页面 sandbox。
-- `npm run audit:zh:ci`：技能 98、有中文名 98、已审核 98、草稿 0、未翻译 0；P1 0、P2 0、干净 98。
-- 真实宿主联调：`node test/render-page-test.mjs` 与 `node test/run-live.mjs` **未跑**。原因：51825 未监听；61062 的插件是 0.3.4 旧安装，不能代表当前 `feat/0.4.0`。需把当前 bundle 装进宿主后补跑，不能写成已通过。
-- 第二次 code review：结论 PASS WITH MINOR，无阻塞项；已补「bound.path 缺失 → 该层 unverifiable 且计入孤儿」回归、把脱敏断言扩到 `/opt` 与 `/private/var`，并同步 Plan 的候选匹配规则。
-- 非阻塞告警：页面回归 stderr 有一条 React `Each child in a list should have a unique "key" prop`，指向 `LibraryTab`（`client.js:2298` 的批量 job 面板）；所有断言通过，既有问题未在 0.4.0 内修，留 0.4.1。
-- 发版前仍未做：`package.json` 版本从 0.3.5 bump 到 0.4.0、打 tag/Release、在真实宿主复核亮/暗与 `/` 菜单；这些不在 T17 的代码门禁内。
+真实宿主联调（真实桌面宿主 62686，`DSH_PLUGIN_ORIGIN=http://127.0.0.1:62686`，全绿）：
+
+```bash
+node test/render-page-test.mjs         # RENDER TEST ALL GREEN（22 项）
+node test/run-live.mjs                 # LIVE TESTS ALL GREEN
+#   render-page-test 22 项、menu-live-test 17 项、test-extra 15 项
+```
+
+真实环境数据：`/list` 202 条技能，coverage `{"total":202,"translated":76,"draft":0,"stale":0,"untranslated":126}`；分类名来自用户级 index（research=「检索与调研」，与内置包旧名「信息数据与可视化」不同）。
+
+- `render-page-test.mjs`：真实 React 渲染管理页，断言「共 202 条」、中文分组头（飞书协作/项目与需求）、未翻译分组、217 行卡片、详情页「显示名称（中文名）」与「采用原文说明」。
+- `menu-live-test.mjs`：包装官方 `/` source 后 202 行候选；76 条已翻译行 label 与 `/list` 中文名一致，126 条未翻译行回退英文 label 且 section=「未翻译」；agent-reach → label「全网调研」、section「检索与调研」；中文「调研」、拼音「qwdy」命中；onPick 仍插 `/agent-reach `；宿主诊断 decorated=true rows=202。
+- `test-extra.mjs`：overlay 模式候选数=202；已翻译/未翻译 label 断言同上；项目级 store 覆盖、不串味、删除回退；测试后设置复原、agent-reach 回退「全网调研」、coverage 保持 76/126。
+
+联调测试改造（环境耦合修复，非 0.4.0 功能缺陷）：
+
+- 基线失败原因是断言写死发版时的 52 条全中文环境，与本机 202 条（76 翻译/126 未翻译）和用户改过的分类名不符；`render-page-test` 还因测试 sandbox 没有 `document.querySelector`，在详情页聚焦标题的 `setTimeout` 里崩溃。
+- `test/render-page-test.mjs`：技能总数、已翻译分类名改从 `/list` 动态取；sandbox 的 `document` 补 `querySelector`/`getElementById` 空实现（真实宿主由 layout 服务提供）。
+- `test/menu-live-test.mjs`：只对已翻译行断言中文 label，未翻译行断言英文回退 + section「未翻译」；分类名与行数从 `/list` 取，不再写死 44/52。
+- `test/test-extra.mjs`：overlay 候选数与 `/list` 总数比较；label 断言同上，不再写死 52。
+
+- 非阻塞告警：页面回归 stderr 仍有 React `Each child in a list should have a unique "key" prop`（`client.js:2298` 批量 job 面板），所有断言通过，留 0.4.1。
+- 发版前仍需人工：在真机复核亮/暗主题与 `/` 菜单的视觉效果（测试已验证 202 行装饰数据，视觉走查不在代码门禁内）。
 
 ## 一、功能核对
+
+> 本节与「二～七」为 0.3.0 时期（2026-11-12）的历史记录，其中的 52 条是当时本机技能集；0.4.0 真机数据见上节。
 
 | 需求 | 证据 | 状态 |
 | --- | --- | --- |

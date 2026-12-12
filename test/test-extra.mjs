@@ -23,6 +23,11 @@ const post = (path, payload) => api(path, { method: 'POST', headers: { 'content-
 const status0 = await api('status');
 const originalMode = status0.body.settings ? status0.body.settings.mode : 'decorate';
 
+// 基线从真实 /list 取：技能总数与翻译覆盖随本机环境变化，不写死。
+const beforeList = await api('list');
+const liveSkills = beforeList.body.skills || [];
+const zhByName = new Map(liveSkills.map((skill) => [skill.name, skill.zh && skill.zh.name ? skill.zh.name : null]));
+
 // ---------- ① overlay 兼容模式 ----------
 try {
   const set = await post('config', { settings: { mode: 'overlay' } });
@@ -53,8 +58,14 @@ try {
   const overlay = sources.find((s) => s && s.trigger === '/' && s.name === '技能');
   assert(!!overlay, 'overlay source 已注册（trigger=/，分组名「技能」）');
   const rows = await overlay.candidates({ sessionId: 't' }, { query: '' });
-  assert(Array.isArray(rows) && rows.length === 52, 'overlay 候选 52 行（实际 ' + (rows && rows.length) + '）');
-  assert(rows.every((r) => r.label && /[\u4e00-\u9fff]/.test(r.label)), 'overlay 全部候选中文 label');
+  assert(Array.isArray(rows) && rows.length === liveSkills.length, 'overlay 候选与 /list 总数一致（' + (rows && rows.length) + '）');
+  const translated = rows.filter((r) => zhByName.get(r.name));
+  const untranslated = rows.filter((r) => !zhByName.get(r.name));
+  assert(translated.length > 0 && translated.every((r) => r.label === zhByName.get(r.name)), 'overlay 已翻译候选中文 label 与 /list 一致');
+  assert(
+    untranslated.every((r) => (r.label === undefined || r.label === r.name) && r.section === '未翻译'),
+    'overlay 未翻译候选回退英文且 section=「未翻译」'
+  );
   assert(rows.every((r) => r.section && /[\u4e00-\u9fff]/.test(r.section)), 'overlay 全部候选中文 section');
   const reach = rows.find((r) => r.name === 'agent-reach');
   assert(!!reach && reach.label === '全网调研', 'overlay label=全网调研');
