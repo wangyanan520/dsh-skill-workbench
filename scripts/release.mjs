@@ -6,7 +6,7 @@
  *   1) CHANGELOG.md 写清楚本版本改了什么——脚本只检查"有没有写"，不替你编内容；
  *   2) 发布前先 --dry-run 预演一遍，确认无误再去掉参数真发。
  * 机器负责其余全部：前置检查 → 门禁 → 打包核对 → 升版本 → publish →
- * 等 registry 真正生效 → 生成索引 → 提交 push → 打 tag。
+ * 等 registry 真正生效 → 生成索引 → 提交 push → 打 tag → 建 GitHub Release。
  *
  * 用法：
  *   NPM_TOKEN=<带 bypass 2FA 的令牌> node scripts/release.mjs <版本号> --dry-run  # 预演，不改任何东西
@@ -15,8 +15,10 @@
  * 安全：
  *   - 令牌只从 NPM_TOKEN 环境变量读，绝不写进本文件、npmrc 或任何落盘文件；
  *     它只在 publish 那一刻经命令行参数传给 npm，进程结束即消失。
- *   - 本脚本不做 GitHub Release / 社区收录 PR：那需要人判断描述是否属实、要 gh 登录，
- *     发布成功后脚本会打印提醒。
+ *   - GitHub Release 由脚本建，正文取自 CHANGELOG 的本版本段落（人写的内容，脚本只搬运）；
+ *     已存在则跳过，建失败只警告不阻断（此时 npm 已发布，不可逆）。
+ *   - 本脚本不做社区收录 PR：它是一次性的（收录文件无版本号），要 fork 别人的仓库、
+ *     由人判断描述是否属实，不能也不必每次发版自动提。发布成功后脚本会打印提醒。
  *
  * 顺序不可颠倒（见 docs/PUBLISH.md）：publish 成功 → 索引 → tag，
  * 因为 build-market-index.mjs 从 registry 读 dist-tags.latest，提前跑会写进旧版本。
@@ -73,7 +75,29 @@ function capture(cmd, args) {
 
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const NAME = pkg.name;
-const TOTAL = 9;
+const TOTAL = 10;
+
+/** 从 CHANGELOG 取本版本段落作 Release 正文（从 "## x.y.z" 到下一个 "## "，不含标题行）。 */
+function changelogNotes(text, version) {
+  const lines = text.split(/\r?\n/);
+  const heading = new RegExp(`^##\\s+${version.replace(/\./g, '\\.')}(?![\\d.])`);
+  const start = lines.findIndex((l) => heading.test(l));
+  if (start < 0) return null;
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((l) => /^##\s+/.test(l));
+  return (end < 0 ? rest : rest.slice(0, end)).join('\n').trim();
+}
+
+/** 执行命令但失败只警告不中止（用于 npm 已发布、不可逆之后的收尾步骤）。 */
+function warnRun(cmd, args) {
+  console.log(`$ ${[cmd, ...args].join(' ')}`);
+  const res = spawnSync(cmd, args, { cwd: ROOT, stdio: 'inherit' });
+  if (res.error || res.status !== 0) {
+    console.warn(`  ⚠ 此步失败（${res.error ? res.error.message : '退出码 ' + res.status}），但发版主体已完成；请按提示手动补做。`);
+    return false;
+  }
+  return true;
+}
 
 if (!VERSION) {
   fail('用法：node scripts/release.mjs <版本号> [--dry-run]\n版本号须为 x.y.z（如 0.4.3）；--dry-run 只检查不发布。');
@@ -217,8 +241,25 @@ run('git', ['tag', '-a', `v${VERSION}`, '-m', `v${VERSION}`]);
 run('git', ['push', 'origin', `v${VERSION}`]);
 console.log('✓ tag 已推送');
 
+// ---- 10. GitHub Release（正文来自人写的 CHANGELOG；失败只警告，不阻断） ----
+step(10, TOTAL, '建 GitHub Release');
+const notes = changelogNotes(changelog, VERSION);
+if (!notes) {
+  console.warn('  ⚠ 取不到 CHANGELOG 的 ' + VERSION + ' 正文，跳过 Release；请手动补建。');
+} else if (!warnRun('gh', ['auth', 'status'])) {
+  console.warn('  ⚠ gh 未登录（gh auth login 后手动建 Release），跳过。');
+} else {
+  // 已存在则跳过（重复跑脚本不应报错，也不该覆盖人手动改过的 Release）
+  const existing = spawnSync('gh', ['release', 'view', `v${VERSION}`], { cwd: ROOT, stdio: 'ignore' });
+  if (existing.status === 0) {
+    console.log(`  v${VERSION} 的 Release 已存在，跳过（不覆盖）。`);
+  } else {
+    // 正文用 --notes 直接传，不落临时文件——避免脚本残留脏工作区、卡住下次发版的前置检查。
+    warnRun('gh', ['release', 'create', `v${VERSION}`, '--title', `v${VERSION}`, '--notes', notes]);
+  }
+}
+
 console.log(`\n========== 发版完成：${NAME}@${VERSION} ==========`);
 console.log('还需人工处理：');
-console.log('  1) GitHub Release：gh auth status || gh auth login；用 CHANGELOG 本版本段落作正文建 Release');
-console.log('  2) docs/PUBLISH.md 第 5 行的 npm 最新版本号改成 ' + VERSION);
-console.log('  3) 社区收录 PR（如首次收录或需更新）：见 docs/PUBLISH.md §一');
+console.log('  1) docs/PUBLISH.md 第 5 行的 npm 最新版本号改成 ' + VERSION);
+console.log('  2) 社区收录 PR（一次性，通常已完成）：见 docs/PUBLISH.md §一');
